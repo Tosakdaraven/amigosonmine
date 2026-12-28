@@ -9,6 +9,7 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.event.TickEvent;
@@ -48,31 +49,16 @@ public class LanConnectMod {
         }
     }
 
-    private boolean offlineApplied;
-
-    /** Host side: when this player opens the world to LAN, turn off
-     *  authentication so both original and offline ("pirata") accounts can join. */
+    /** Host side: keep the integrated server in offline mode at all times,
+     *  including BEFORE opening to LAN (publishing resets authentication),
+     *  so original and offline ("pirata") accounts can both join. */
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
         if (event.phase != TickEvent.Phase.END) return;
-        Minecraft mc = Minecraft.getInstance();
-        Object server = mc.getSingleplayerServer();
-        if (server == null) { offlineApplied = false; return; }
-        if (offlineApplied) return;
-        try {
-            Object published = server.getClass().getMethod("isPublished").invoke(server);
-            if (!Boolean.TRUE.equals(published)) return;
-            for (String method : new String[]{"setOnlineMode", "setUsesAuthentication"}) {
-                try {
-                    server.getClass().getMethod(method, boolean.class).invoke(server, false);
-                    LOGGER.info("LAN world set to offline mode via {}", method);
-                    break;
-                } catch (NoSuchMethodException ignored) { }
-            }
-            offlineApplied = true;
-        } catch (Exception e) {
-            LOGGER.warn("Could not set LAN offline mode", e);
-            offlineApplied = true;
+        MinecraftServer server = Minecraft.getInstance().getSingleplayerServer();
+        if (server != null && server.usesAuthentication()) {
+            server.setUsesAuthentication(false);
+            LOGGER.info("LAN world set to offline mode (original + pirata can join)");
         }
     }
 
