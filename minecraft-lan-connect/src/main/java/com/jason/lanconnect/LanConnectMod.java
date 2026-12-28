@@ -134,7 +134,7 @@ public class LanConnectMod {
         mc.execute(() -> {
             ServerAddress address = ServerAddress.parseString(ip + ":" + port);
             ServerData data = new ServerData(label, ip + ":" + port, false);
-            mc.setScreen(new ConnectScreen(title, mc, address, data, false));
+            ConnectScreen.startConnecting(title, mc, address, data, false);
         });
     }
 
