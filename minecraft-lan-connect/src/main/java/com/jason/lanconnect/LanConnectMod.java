@@ -13,6 +13,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.ServerChatEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -60,6 +61,18 @@ public class LanConnectMod {
             server.setUsesAuthentication(false);
             LOGGER.info("LAN world set to offline mode (original + pirata can join)");
         }
+    }
+
+    /** Relay chat as unsigned system messages. Signed chat from an original
+     *  account fails validation on an offline ("pirata") client and kicks it
+     *  with "Falha ao validar a mensagem de chat". */
+    @SubscribeEvent
+    public void onServerChat(ServerChatEvent event) {
+        event.setCanceled(true);
+        String name = event.getPlayer().getGameProfile().getName();
+        String message = event.getMessage().getString();
+        event.getPlayer().getServer().getPlayerList().broadcastSystemMessage(
+                Component.literal("<" + name + "> " + message), false);
     }
 
     @SubscribeEvent
