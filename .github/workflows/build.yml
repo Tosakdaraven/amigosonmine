@@ -1,0 +1,35 @@
+name: Compilar mod
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: minecraft-lan-connect
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Compilar
+        run: |
+          chmod +x gradlew
+          ./gradlew build --stacktrace 2>&1 | tee build.log
+
+      - name: Enviar o mod
+        uses: actions/upload-artifact@v6
+        with:
+          name: mod
+          path: minecraft-lan-connect/build/libs/*.jar
+
+      - name: Enviar o log
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: log
+          path: minecraft-lan-connect/build.log
