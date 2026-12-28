@@ -11,6 +11,7 @@ import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ScreenEvent;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -21,7 +22,17 @@ import java.net.DatagramPacket;
 import java.net.InetAddress;
 import java.net.MulticastSocket;
 import java.nio.charset.StandardCharsets;
-import java.util.Locale;
+import java.net.Inet4Address;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -34,6 +45,34 @@ public class LanConnectMod {
     public LanConnectMod() {
         if (FMLEnvironment.dist == Dist.CLIENT) {
             MinecraftForge.EVENT_BUS.register(this);
+        }
+    }
+
+    private boolean offlineApplied;
+
+    /** Host side: when this player opens the world to LAN, turn off
+     *  authentication so both original and offline ("pirata") accounts can join. */
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) return;
+        Minecraft mc = Minecraft.getInstance();
+        Object server = mc.getSingleplayerServer();
+        if (server == null) { offlineApplied = false; return; }
+        if (offlineApplied) return;
+        try {
+            Object published = server.getClass().getMethod("isPublished").invoke(server);
+            if (!Boolean.TRUE.equals(published)) return;
+            for (String method : new String[]{"setOnlineMode", "setUsesAuthentication"}) {
+                try {
+                    server.getClass().getMethod(method, boolean.class).invoke(server, false);
+                    LOGGER.info("LAN world set to offline mode via {}", method);
+                    break;
+                } catch (NoSuchMethodException ignored) { }
+            }
+            offlineApplied = true;
+        } catch (Exception e) {
+            LOGGER.warn("Could not set LAN offline mode", e);
+            offlineApplied = true;
         }
     }
 
@@ -85,6 +124,7 @@ public class LanConnectMod {
         }
 
         String foundIp = searchLan(name, port);
+        if (foundIp == null) foundIp = scanSubnet(port);
         if (foundIp == null) {
             fail(button, "Não encontrado");
             return;
@@ -94,7 +134,8 @@ public class LanConnectMod {
 
     /** Listens to Minecraft's LAN multicast announcements (224.0.2.60:4445). */
     private String searchLan(String name, int port) {
-        long deadline = System.currentTimeMillis() + 8000;
+        String portOnlyMatch = null;
+        long deadline = System.currentTimeMillis() + 6000;
         try (MulticastSocket socket = new MulticastSocket(4445)) {
             socket.setSoTimeout(1000);
             InetAddress group = InetAddress.getByName("224.0.2.60");
@@ -114,17 +155,71 @@ public class LanConnectMod {
                 int announcedPort = Integer.parseInt(matcher.group(2));
                 // LAN MOTD format is "<player> - <world name>".
                 String owner = motd.split(" - ", 2)[0].trim();
-                if (announcedPort == port && owner.equalsIgnoreCase(name)) {
+                if (announcedPort == port && (owner.equalsIgnoreCase(name)
+                        || motd.toLowerCase().contains(name.toLowerCase()))) {
                     return packet.getAddress().getHostAddress();
                 }
-                // Same port but a different name: still useful if only one world matches the port.
+                // Port matches but the name in the announcement differs
+                // (offline launchers often announce another name): remember it
+                // and use it if nothing better shows up.
                 if (announcedPort == port) {
-                    LOGGER.info("LAN world on port {} belongs to {}, not {}", port, owner, name);
+                    portOnlyMatch = packet.getAddress().getHostAddress();
                 }
             }
             socket.leaveGroup(group);
         } catch (Exception e) {
             LOGGER.warn("LAN search failed", e);
+        }
+        return portOnlyMatch;
+    }
+
+    /** Fallback that does not depend on LAN announcements (firewalls often
+     *  block them): try the port on every address of the local network. */
+    private String scanSubnet(int port) {
+        List<String> candidates = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces.hasMoreElements()) {
+                NetworkInterface ni = interfaces.nextElement();
+                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) continue;
+                Enumeration<InetAddress> addresses = ni.getInetAddresses();
+                while (addresses.hasMoreElements()) {
+                    InetAddress address = addresses.nextElement();
+                    if (!(address instanceof Inet4Address)) continue;
+                    String ip = address.getHostAddress();
+                    String prefix = ip.substring(0, ip.lastIndexOf('.') + 1);
+                    for (int i = 1; i < 255; i++) {
+                        String candidate = prefix + i;
+                        if (!candidate.equals(ip)) candidates.add(candidate);
+                    }
+                    candidates.add("127.0.0.1");
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Subnet scan setup failed", e);
+            return null;
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(64);
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (String candidate : candidates) {
+                futures.add(pool.submit(() -> {
+                    try (Socket socket = new Socket()) {
+                        socket.connect(new InetSocketAddress(candidate, port), 350);
+                        return candidate;
+                    } catch (Exception e) {
+                        return null;
+                    }
+                }));
+            }
+            for (Future<String> future : futures) {
+                String result = future.get(10, TimeUnit.SECONDS);
+                if (result != null) return result;
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Subnet scan failed", e);
+        } finally {
+            pool.shutdownNow();
         }
         return null;
     }
