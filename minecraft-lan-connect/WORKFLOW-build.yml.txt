@@ -1,0 +1,23 @@
+name: Build LAN Connect
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build com Gradle
+        run: |
+          if [ -f minecraft-lan-connect/build.gradle ]; then cd minecraft-lan-connect; fi
+          chmod +x gradlew
+          ./gradlew build --no-daemon
+      - name: Enviar o jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: lanconnect-jar
+          path: |
+            build/libs/lanconnect-1.20.1-2.0.0.jar
+            minecraft-lan-connect/build/libs/lanconnect-1.20.1-2.0.0.jar

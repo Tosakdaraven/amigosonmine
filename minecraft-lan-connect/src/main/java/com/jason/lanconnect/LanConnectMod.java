@@ -8,7 +8,10 @@ import net.minecraft.client.gui.screens.ConnectScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ScreenEvent;
@@ -43,6 +46,8 @@ public class LanConnectMod {
     public static final String MOD_ID = "lanconnect";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Pattern LAN_PATTERN = Pattern.compile("\\[MOTD](.*?)\\[/MOTD]\\[AD](\\d+)\\[/AD]");
+    private BoreTunnel tunnel;
+    private boolean tunnelAnnounced;
 
     public LanConnectMod() {
         if (FMLEnvironment.dist == Dist.CLIENT) {
@@ -61,6 +66,22 @@ public class LanConnectMod {
             server.setUsesAuthentication(false);
             LOGGER.info("LAN world set to offline mode (original + pirata can join)");
         }
+        // Mundo aberto para LAN: cria o túnel pela internet automaticamente,
+        // para quem está em outra cidade entrar sem VPN. Fecha junto com o mundo.
+        if (server != null && server.isPublished() && server.getPort() > 0) {
+            if (tunnel == null || tunnel.getLocalPort() != server.getPort()) {
+                if (tunnel != null) tunnel.stop();
+                tunnelAnnounced = false;
+                chat(Component.literal("Criando túnel pela internet (sem VPN)..."));
+                tunnel = new BoreTunnel(server.getPort(), this::announceCode,
+                        message -> chat(Component.literal(message).withStyle(ChatFormatting.YELLOW)));
+                tunnel.start();
+            }
+        } else if (tunnel != null) {
+            tunnel.stop();
+            tunnel = null;
+            tunnelAnnounced = false;
+        }
     }
 
     /** Relay chat as unsigned system messages. Signed chat from an original
@@ -75,6 +96,25 @@ public class LanConnectMod {
                 Component.literal("<" + name + "> " + message), false);
     }
 
+    private void announceCode(int code) {
+        boolean first = !tunnelAnnounced;
+        tunnelAnnounced = true;
+        Component message = Component.literal(first
+                ? "Túnel pronto! Passe este código para quem vai entrar (clique para copiar): "
+                : "Túnel reconectado! Novo código (clique para copiar): ")
+                .append(Component.literal(String.valueOf(code)).withStyle(Style.EMPTY
+                        .withColor(ChatFormatting.GREEN).withBold(true)
+                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, String.valueOf(code)))));
+        chat(message);
+    }
+
+    private void chat(Component message) {
+        Minecraft mc = Minecraft.getInstance();
+        mc.execute(() -> {
+            if (mc.player != null) mc.player.displayClientMessage(message, false);
+        });
+    }
+
     @SubscribeEvent
     public void onScreenInit(ScreenEvent.Init.Post event) {
         if (!(event.getScreen() instanceof TitleScreen title)) return;
@@ -85,7 +125,7 @@ public class LanConnectMod {
 
         EditBox input = new EditBox(Minecraft.getInstance().font, x, y, boxWidth, 20,
                 Component.literal("Nome:Porta"));
-        input.setHint(Component.literal("Ex: Jason:20908"));
+        input.setHint(Component.literal("Código ou Jason:20908"));
         input.setMaxLength(64);
 
         Button connect = Button.builder(Component.literal("Conectar"), button -> {
@@ -101,9 +141,15 @@ public class LanConnectMod {
     }
 
     private void findAndConnect(TitleScreen title, String text, Button button) {
+        // Só números = código do túnel: entra pela internet, de qualquer cidade.
+        if (text.matches("\\d{4,5}")) {
+            int code = Integer.parseInt(text);
+            connect(title, BoreTunnel.RELAY_HOST, code, "Túnel " + code);
+            return;
+        }
         String[] parts = text.split(":", 2);
         if (parts.length != 2) {
-            fail(button, "Use Nome:Porta");
+            fail(button, "Use código ou Nome:Porta");
             return;
         }
         String name = parts[0].trim();
@@ -117,7 +163,7 @@ public class LanConnectMod {
         }
 
         // If the player typed an IP/host instead of a name, connect directly.
-        if (name.matches("\\d+\\.\\d+\\.\\d+\\.\\d+") || name.equalsIgnoreCase("localhost")) {
+        if (name.contains(".") || name.equalsIgnoreCase("localhost")) {
             connect(title, name, port, text);
             return;
         }
