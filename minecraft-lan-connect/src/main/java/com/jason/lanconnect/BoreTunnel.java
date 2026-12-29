@@ -70,22 +70,26 @@ public class BoreTunnel {
     private void controlLoop() {
         int requestedPort = 0;
         boolean announced = false;
+        long backoffMs = 2000;
         while (running) {
             try (Socket control = new Socket()) {
                 openSockets.add(control);
                 control.connect(new InetSocketAddress(RELAY_HOST, RELAY_CONTROL_PORT), 10000);
                 control.setTcpNoDelay(true);
+                control.setKeepAlive(true);
+                // O relay manda Heartbeat periodicamente; se nada chegar por
+                // 90s a conexão morreu de verdade e só então reconectamos.
+                control.setSoTimeout(90000);
                 send(control, "{\"Hello\":" + requestedPort + "}");
                 String reply = readMessage(control.getInputStream());
                 Matcher hello = HELLO.matcher(reply);
                 if (!hello.find()) {
-                    // Porta pedida ocupada ou erro do relay: pede uma nova.
-                    if (requestedPort != 0) {
-                        requestedPort = 0;
-                        continue;
-                    }
-                    throw new IOException("Resposta inesperada do túnel: " + reply);
+                    // Porta pedida ainda ocupada (sessão anterior não liberou)
+                    // ou erro do relay: espera com calma antes de tentar de
+                    // novo, senão vira um loop caindo a cada segundo.
+                    throw new IOException("Relay recusou a porta: " + reply);
                 }
+                backoffMs = 2000;
                 int port = Integer.parseInt(hello.group(1));
                 if (port != publicPort || !announced) {
                     publicPort = port;
@@ -97,6 +101,13 @@ public class BoreTunnel {
                 InputStream in = control.getInputStream();
                 while (running) {
                     String message = readMessage(in);
+                    if (message.contains("Heartbeat")) {
+                        // Sinal de vida do relay: só consumir e seguir.
+                        continue;
+                    }
+                    if (message.contains("\"Error\"")) {
+                        throw new IOException("Erro do relay: " + message);
+                    }
                     Matcher connection = CONNECTION.matcher(message);
                     if (connection.find()) {
                         String id = connection.group(1);
@@ -107,13 +118,18 @@ public class BoreTunnel {
                 }
             } catch (Exception e) {
                 if (!running) return;
-                LOGGER.warn("LAN Connect tunnel caiu, tentando de novo em 5s", e);
+                LOGGER.warn("LAN Connect tunnel caiu, tentando de novo em {}ms", backoffMs, e);
                 onError.accept("O túnel caiu, tentando reconectar...");
                 try {
-                    Thread.sleep(5000);
+                    Thread.sleep(backoffMs);
                 } catch (InterruptedException interrupted) {
                     return;
                 }
+                // Espera crescente (2s, 4s, 8s... até 30s): reconectar sem
+                // parar derruba a sessão nova e lota o chat de avisos.
+                backoffMs = Math.min(backoffMs * 2, 30000);
+            } finally {
+                openSockets.removeIf(Socket::isClosed);
             }
         }
     }
@@ -127,6 +143,7 @@ public class BoreTunnel {
             openSockets.add(relay);
             relay.connect(new InetSocketAddress(RELAY_HOST, RELAY_CONTROL_PORT), 10000);
             relay.setTcpNoDelay(true);
+            relay.setKeepAlive(true);
             send(relay, "{\"Accept\":\"" + id + "\"}");
             local = new Socket();
             openSockets.add(local);

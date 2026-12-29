@@ -48,6 +48,7 @@ public class LanConnectMod {
     private static final Pattern LAN_PATTERN = Pattern.compile("\\[MOTD](.*?)\\[/MOTD]\\[AD](\\d+)\\[/AD]");
     private BoreTunnel tunnel;
     private boolean tunnelAnnounced;
+    private long lastTunnelErrorAt;
 
     public LanConnectMod() {
         if (FMLEnvironment.dist == Dist.CLIENT) {
@@ -74,7 +75,13 @@ public class LanConnectMod {
                 tunnelAnnounced = false;
                 chat(Component.literal("Criando túnel pela internet (sem VPN)..."));
                 tunnel = new BoreTunnel(server.getPort(), this::announceCode,
-                        message -> chat(Component.literal(message).withStyle(ChatFormatting.YELLOW)));
+                        message -> {
+                            // No máximo um aviso a cada 30s, sem lotar o chat.
+                            long now = System.currentTimeMillis();
+                            if (now - lastTunnelErrorAt < 30000) return;
+                            lastTunnelErrorAt = now;
+                            chat(Component.literal(message).withStyle(ChatFormatting.YELLOW));
+                        });
                 tunnel.start();
             }
         } else if (tunnel != null) {
@@ -99,12 +106,17 @@ public class LanConnectMod {
     private void announceCode(int code) {
         boolean first = !tunnelAnnounced;
         tunnelAnnounced = true;
+        // Formato fácil de sempre, Nome:porta, valendo de qualquer cidade:
+        // o nome identifica quem hospeda e a porta é a do túnel.
+        Minecraft mc = Minecraft.getInstance();
+        String hostName = mc.player != null ? mc.player.getGameProfile().getName() : "Jogador";
+        String address = hostName + ":" + code;
         Component message = Component.literal(first
-                ? "Túnel pronto! Passe este código para quem vai entrar (clique para copiar): "
-                : "Túnel reconectado! Novo código (clique para copiar): ")
-                .append(Component.literal(String.valueOf(code)).withStyle(Style.EMPTY
+                ? "Túnel pronto! Passe este endereço para quem vai entrar (clique para copiar): "
+                : "Túnel reconectado! Novo endereço (clique para copiar): ")
+                .append(Component.literal(address).withStyle(Style.EMPTY
                         .withColor(ChatFormatting.GREEN).withBold(true)
-                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, String.valueOf(code)))));
+                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, address))));
         chat(message);
     }
 
@@ -125,7 +137,7 @@ public class LanConnectMod {
 
         EditBox input = new EditBox(Minecraft.getInstance().font, x, y, boxWidth, 20,
                 Component.literal("Nome:Porta"));
-        input.setHint(Component.literal("Código ou Jason:20908"));
+        input.setHint(Component.literal("Jason:20908"));
         input.setMaxLength(64);
 
         Button connect = Button.builder(Component.literal("Conectar"), button -> {
@@ -168,19 +180,22 @@ public class LanConnectMod {
             return;
         }
 
+        // Nome:porta: primeiro procura na rede da casa (mesma rede); se não
+        // achar, a porta é a do túnel e entra pela internet, de outra
+        // cidade, igual Radmin sem precisar de Radmin.
         String foundIp = searchLan(name, port);
         if (foundIp == null) foundIp = scanSubnet(port);
-        if (foundIp == null) {
-            fail(button, "Não encontrado");
+        if (foundIp != null) {
+            connect(title, foundIp, port, text);
             return;
         }
-        connect(title, foundIp, port, text);
+        connect(title, BoreTunnel.RELAY_HOST, port, text);
     }
 
     /** Listens to Minecraft's LAN multicast announcements (224.0.2.60:4445). */
     private String searchLan(String name, int port) {
         String portOnlyMatch = null;
-        long deadline = System.currentTimeMillis() + 6000;
+        long deadline = System.currentTimeMillis() + 3500;
         try (MulticastSocket socket = new MulticastSocket(4445)) {
             socket.setSoTimeout(1000);
             InetAddress group = InetAddress.getByName("224.0.2.60");
