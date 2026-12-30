@@ -46,7 +46,7 @@ public class LanConnectMod {
     public static final String MOD_ID = "lanconnect";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Pattern LAN_PATTERN = Pattern.compile("\\[MOTD](.*?)\\[/MOTD]\\[AD](\\d+)\\[/AD]");
-    private DirectHost directHost;
+    private RelayHost relayHost;
 
     public LanConnectMod() {
         if (FMLEnvironment.dist == Dist.CLIENT) {
@@ -65,29 +65,35 @@ public class LanConnectMod {
             server.setUsesAuthentication(false);
             LOGGER.info("LAN world set to offline mode (original + pirata can join)");
         }
-        // Mundo aberto para LAN: modo direto, sem túnel e sem relay. O mod
-        // abre a porta no roteador (UPnP/NAT-PMP) e mostra o endereço para
-        // quem está longe conectar direto neste PC. Fecha junto com o mundo.
+        // Mundo aberto para LAN: estilo Essential. O mod conecta sozinho
+        // num servidor relay publico e mostra o endereco para quem esta
+        // longe entrar, sem roteador, sem firewall e sem VPN. Fecha junto
+        // com o mundo.
         if (server != null && server.isPublished() && server.getPort() > 0) {
-            if (directHost == null || directHost.getLocalPort() != server.getPort()) {
-                if (directHost != null) directHost.stop();
-                chat(Component.literal("Preparando conexão direta (abrindo a porta no roteador)..."));
-                directHost = new DirectHost(server.getPort(), new DirectHost.Listener() {
+            if (relayHost == null || relayHost.getLocalPort() != server.getPort()) {
+                if (relayHost != null) relayHost.stop();
+                chat(Component.literal("Preparando a entrada dos seus amigos..."));
+                relayHost = new RelayHost(server.getPort(), new RelayHost.Listener() {
                     @Override
-                    public void onReady(String publicIp, int externalPort, String method) {
-                        announceAddress(publicIp, externalPort, method);
+                    public void onReady(String domain) {
+                        announceAddress(domain);
                     }
 
                     @Override
                     public void onProblem(String message) {
                         chat(Component.literal(message).withStyle(ChatFormatting.YELLOW));
                     }
+
+                    @Override
+                    public void onBroadcast(String message) {
+                        chat(Component.literal(message));
+                    }
                 });
-                directHost.start();
+                relayHost.start();
             }
-        } else if (directHost != null) {
-            directHost.stop();
-            directHost = null;
+        } else if (relayHost != null) {
+            relayHost.stop();
+            relayHost = null;
         }
     }
 
@@ -103,20 +109,17 @@ public class LanConnectMod {
                 Component.literal("<" + name + "> " + message), false);
     }
 
-    private void announceAddress(String publicIp, int externalPort, String method) {
-        // Formato fácil de sempre, Nome:porta, com um código curto no fim
-        // que carrega o IP público: nome sozinho não resolve endereço na
-        // internet, então quem entra cola o endereço inteiro e conecta
-        // direto neste PC, sem túnel e sem relay no meio.
+    private void announceAddress(String domain) {
+        // Formato facil de sempre, Nome:endereco, clicavel para copiar.
+        // Quem entra digita isso no campo da tela inicial (ou cola o
+        // endereco direto em Conexao Direta, ate sem o mod) e cai no mundo.
         Minecraft mc = Minecraft.getInstance();
         String hostName = mc.player != null ? mc.player.getGameProfile().getName() : "Jogador";
-        String address = hostName + ":" + externalPort + "-" + DirectHost.encodeIp(publicIp);
-        Component message = Component.literal("Conexão direta pronta (" + method
-                + ")! Passe este endereço para quem vai entrar (clique para copiar): ")
+        String address = hostName + ":" + domain;
+        Component message = Component.literal("Pronto! Passe este endereco para quem vai entrar (clique para copiar): ")
                 .append(Component.literal(address).withStyle(Style.EMPTY
                         .withColor(ChatFormatting.GREEN).withBold(true)
-                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, address))))
-                .append(Component.literal("  (IP direto: " + publicIp + ":" + externalPort + ")"));
+                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, address))));
         chat(message);
     }
 
@@ -137,7 +140,7 @@ public class LanConnectMod {
 
         EditBox input = new EditBox(Minecraft.getInstance().font, x, y, boxWidth, 20,
                 Component.literal("Nome:Porta"));
-        input.setHint(Component.literal("Jason:20908-abc1234"));
+        input.setHint(Component.literal("Maria:amber-fox.eu.e4mc.link"));
         input.setMaxLength(80);
 
         Button connect = Button.builder(Component.literal("Conectar"), button -> {
@@ -153,26 +156,20 @@ public class LanConnectMod {
     }
 
     private void findAndConnect(TitleScreen title, String text, Button button) {
-        // Endereço direto completo: Nome:porta-código (o código carrega o
-        // IP público de quem hospeda). Conexão TCP direto no PC dela, de
-        // qualquer cidade, sem túnel e sem relay.
-        Matcher direct = Pattern.compile("^(.+):(\\d{1,5})-([0-9a-zA-Z]{1,7})$").matcher(text);
-        if (direct.matches()) {
-            int port = Integer.parseInt(direct.group(2));
-            String ip = DirectHost.decodeIp(direct.group(3));
-            if (ip == null || port < 1 || port > 65535) {
-                fail(button, "Endereço inválido");
-                return;
-            }
-            connect(title, ip, port, text);
+        // Endereco do relay: Nome:amber-fox.eu.e4mc.link (ou so o dominio).
+        // Conecta no dominio como um servidor comum; o relay repassa para
+        // o PC de quem hospeda, de qualquer cidade, sem configurar nada.
+        Matcher relay = Pattern.compile("([a-zA-Z0-9-]+\\.[a-zA-Z0-9-]+\\.e4mc\\.link)").matcher(text);
+        if (relay.find()) {
+            connectDomain(title, relay.group(1).toLowerCase(), text);
             return;
         }
-        // Nome@IP:porta também vale, para quem preferir ver o IP.
+        // Nome@IP:porta tambem vale, para quem preferir ver o IP.
         Matcher namedIp = Pattern.compile("^.+@([0-9a-zA-Z.\\-]+):(\\d{1,5})$").matcher(text);
         if (namedIp.matches()) {
             int port = Integer.parseInt(namedIp.group(2));
             if (port < 1 || port > 65535) {
-                fail(button, "Porta inválida");
+                fail(button, "Porta invalida");
                 return;
             }
             connect(title, namedIp.group(1), port, text);
@@ -180,7 +177,7 @@ public class LanConnectMod {
         }
         String[] parts = text.split(":", 2);
         if (parts.length != 2) {
-            fail(button, "Use o endereço completo");
+            fail(button, "Use o endereco que ela passou");
             return;
         }
         String name = parts[0].trim();
@@ -189,7 +186,7 @@ public class LanConnectMod {
             port = Integer.parseInt(parts[1].trim());
             if (port < 1 || port > 65535) throw new NumberFormatException();
         } catch (NumberFormatException e) {
-            fail(button, "Porta inválida");
+            fail(button, "Porta invalida");
             return;
         }
 
@@ -199,17 +196,14 @@ public class LanConnectMod {
             return;
         }
 
-        // Nome:porta puro só acha quem está na mesma rede (mesma casa ou
-        // VPN): nome de jogador não resolve endereço na internet. De longe,
-        // quem entra usa o endereço completo Nome:porta-código que quem
-        // hospeda passa, e a conexão vai direto no PC dela.
+        // Nome:porta puro procura na mesma rede (mesma casa), como antes.
         String foundIp = searchLan(name, port);
         if (foundIp == null) foundIp = scanSubnet(port);
         if (foundIp != null) {
             connect(title, foundIp, port, text);
             return;
         }
-        fail(button, "Não achei na rede; peça o endereço completo");
+        fail(button, "Nao achei; peca o endereco completo");
     }
 
     /** Listens to Minecraft's LAN multicast announcements (224.0.2.60:4445). */
@@ -302,6 +296,15 @@ public class LanConnectMod {
             pool.shutdownNow();
         }
         return null;
+    }
+
+    private void connectDomain(TitleScreen title, String domain, String label) {
+        Minecraft mc = Minecraft.getInstance();
+        mc.execute(() -> {
+            ServerAddress address = ServerAddress.parseString(domain);
+            ServerData data = new ServerData(label, domain, false);
+            ConnectScreen.startConnecting(title, mc, address, data, false);
+        });
     }
 
     private void connect(TitleScreen title, String ip, int port, String label) {
