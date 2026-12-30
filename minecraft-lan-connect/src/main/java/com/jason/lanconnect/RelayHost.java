@@ -7,6 +7,7 @@ import io.netty.bootstrap.Bootstrap;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
+import io.netty.channel.ChannelHandler;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
@@ -170,7 +171,7 @@ public class RelayHost {
         QuicSslContext sslContext = QuicSslContextBuilder.forClient()
                 .applicationProtocols("quiclime")
                 .build();
-        Channel codec = new QuicClientCodecBuilder()
+        ChannelHandler codec = new QuicClientCodecBuilder()
                 .sslContext(sslContext)
                 .sslEngineProvider(channel -> sslContext.newEngine(channel.alloc(), relayHost, relayPort))
                 .initialMaxStreamsBidirectional(512)
