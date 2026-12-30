@@ -37,9 +37,19 @@ Requer JDK 17. Na pasta do projeto:
 
 O `.jar` sai em `build/libs/`.
 
-## v2.0.0 - Túnel pela internet (sem VPN)
-Quem abre o mundo para LAN recebe no chat um código numérico (clique para copiar).
-Quem vai entrar digita só esse código no campo da tela inicial e entra de qualquer
-cidade, sem Radmin/Hamachi e sem abrir porta no roteador. O tráfego passa pelo
-servidor público gratuito de túnel bore.pub. Na mesma casa, o formato antigo
-Nome:Porta continua funcionando. Os dois lados precisam da v2.0.0.
+## v3.0.0 - Modo direto (sem túnel, sem relay, sem VPN)
+Quem abre o mundo para LAN: o mod abre a porta no roteador sozinho (UPnP,
+com NAT-PMP de reserva), descobre o IP público e mostra no chat o endereço
+completo no formato Nome:porta-código (clique para copiar). O código curto no
+fim carrega o IP público, porque nome de jogador sozinho não resolve
+endereço na internet. Quem vai entrar cola esse endereço no campo da tela
+inicial e conecta DIRETO no PC de quem hospeda, TCP de ponta a ponta, de
+qualquer cidade, sem servidor no meio. Ao fechar o mundo, a porta é fechada
+no roteador.
+
+Se a internet de quem hospeda estiver em CGNAT (operadora dividindo o IP)
+ou o roteador estiver com UPnP desligado, o mod avisa no chat em português
+simples o que fazer: pedir IP público à operadora, ativar o UPnP ou abrir a
+porta TCP manualmente no roteador. Na mesma casa, o formato antigo
+Nome:Porta continua funcionando, e IP:Porta também. Os dois lados precisam
+da v3.0.0.

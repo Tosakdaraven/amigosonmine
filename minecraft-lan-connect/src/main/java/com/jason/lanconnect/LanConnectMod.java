@@ -46,9 +46,7 @@ public class LanConnectMod {
     public static final String MOD_ID = "lanconnect";
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Pattern LAN_PATTERN = Pattern.compile("\\[MOTD](.*?)\\[/MOTD]\\[AD](\\d+)\\[/AD]");
-    private BoreTunnel tunnel;
-    private boolean tunnelAnnounced;
-    private long lastTunnelErrorAt;
+    private DirectHost directHost;
 
     public LanConnectMod() {
         if (FMLEnvironment.dist == Dist.CLIENT) {
@@ -67,27 +65,29 @@ public class LanConnectMod {
             server.setUsesAuthentication(false);
             LOGGER.info("LAN world set to offline mode (original + pirata can join)");
         }
-        // Mundo aberto para LAN: cria o túnel pela internet automaticamente,
-        // para quem está em outra cidade entrar sem VPN. Fecha junto com o mundo.
+        // Mundo aberto para LAN: modo direto, sem túnel e sem relay. O mod
+        // abre a porta no roteador (UPnP/NAT-PMP) e mostra o endereço para
+        // quem está longe conectar direto neste PC. Fecha junto com o mundo.
         if (server != null && server.isPublished() && server.getPort() > 0) {
-            if (tunnel == null || tunnel.getLocalPort() != server.getPort()) {
-                if (tunnel != null) tunnel.stop();
-                tunnelAnnounced = false;
-                chat(Component.literal("Criando túnel pela internet (sem VPN)..."));
-                tunnel = new BoreTunnel(server.getPort(), this::announceCode,
-                        message -> {
-                            // No máximo um aviso a cada 30s, sem lotar o chat.
-                            long now = System.currentTimeMillis();
-                            if (now - lastTunnelErrorAt < 30000) return;
-                            lastTunnelErrorAt = now;
-                            chat(Component.literal(message).withStyle(ChatFormatting.YELLOW));
-                        });
-                tunnel.start();
+            if (directHost == null || directHost.getLocalPort() != server.getPort()) {
+                if (directHost != null) directHost.stop();
+                chat(Component.literal("Preparando conexão direta (abrindo a porta no roteador)..."));
+                directHost = new DirectHost(server.getPort(), new DirectHost.Listener() {
+                    @Override
+                    public void onReady(String publicIp, int externalPort, String method) {
+                        announceAddress(publicIp, externalPort, method);
+                    }
+
+                    @Override
+                    public void onProblem(String message) {
+                        chat(Component.literal(message).withStyle(ChatFormatting.YELLOW));
+                    }
+                });
+                directHost.start();
             }
-        } else if (tunnel != null) {
-            tunnel.stop();
-            tunnel = null;
-            tunnelAnnounced = false;
+        } else if (directHost != null) {
+            directHost.stop();
+            directHost = null;
         }
     }
 
@@ -103,20 +103,20 @@ public class LanConnectMod {
                 Component.literal("<" + name + "> " + message), false);
     }
 
-    private void announceCode(int code) {
-        boolean first = !tunnelAnnounced;
-        tunnelAnnounced = true;
-        // Formato fácil de sempre, Nome:porta, valendo de qualquer cidade:
-        // o nome identifica quem hospeda e a porta é a do túnel.
+    private void announceAddress(String publicIp, int externalPort, String method) {
+        // Formato fácil de sempre, Nome:porta, com um código curto no fim
+        // que carrega o IP público: nome sozinho não resolve endereço na
+        // internet, então quem entra cola o endereço inteiro e conecta
+        // direto neste PC, sem túnel e sem relay no meio.
         Minecraft mc = Minecraft.getInstance();
         String hostName = mc.player != null ? mc.player.getGameProfile().getName() : "Jogador";
-        String address = hostName + ":" + code;
-        Component message = Component.literal(first
-                ? "Túnel pronto! Passe este endereço para quem vai entrar (clique para copiar): "
-                : "Túnel reconectado! Novo endereço (clique para copiar): ")
+        String address = hostName + ":" + externalPort + "-" + DirectHost.encodeIp(publicIp);
+        Component message = Component.literal("Conexão direta pronta (" + method
+                + ")! Passe este endereço para quem vai entrar (clique para copiar): ")
                 .append(Component.literal(address).withStyle(Style.EMPTY
                         .withColor(ChatFormatting.GREEN).withBold(true)
-                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, address))));
+                        .withClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, address))))
+                .append(Component.literal("  (IP direto: " + publicIp + ":" + externalPort + ")"));
         chat(message);
     }
 
@@ -137,8 +137,8 @@ public class LanConnectMod {
 
         EditBox input = new EditBox(Minecraft.getInstance().font, x, y, boxWidth, 20,
                 Component.literal("Nome:Porta"));
-        input.setHint(Component.literal("Jason:20908"));
-        input.setMaxLength(64);
+        input.setHint(Component.literal("Jason:20908-abc1234"));
+        input.setMaxLength(80);
 
         Button connect = Button.builder(Component.literal("Conectar"), button -> {
             String text = input.getValue().trim();
@@ -153,15 +153,34 @@ public class LanConnectMod {
     }
 
     private void findAndConnect(TitleScreen title, String text, Button button) {
-        // Só números = código do túnel: entra pela internet, de qualquer cidade.
-        if (text.matches("\\d{4,5}")) {
-            int code = Integer.parseInt(text);
-            connect(title, BoreTunnel.RELAY_HOST, code, "Túnel " + code);
+        // Endereço direto completo: Nome:porta-código (o código carrega o
+        // IP público de quem hospeda). Conexão TCP direto no PC dela, de
+        // qualquer cidade, sem túnel e sem relay.
+        Matcher direct = Pattern.compile("^(.+):(\\d{1,5})-([0-9a-zA-Z]{1,7})$").matcher(text);
+        if (direct.matches()) {
+            int port = Integer.parseInt(direct.group(2));
+            String ip = DirectHost.decodeIp(direct.group(3));
+            if (ip == null || port < 1 || port > 65535) {
+                fail(button, "Endereço inválido");
+                return;
+            }
+            connect(title, ip, port, text);
+            return;
+        }
+        // Nome@IP:porta também vale, para quem preferir ver o IP.
+        Matcher namedIp = Pattern.compile("^.+@([0-9a-zA-Z.\\-]+):(\\d{1,5})$").matcher(text);
+        if (namedIp.matches()) {
+            int port = Integer.parseInt(namedIp.group(2));
+            if (port < 1 || port > 65535) {
+                fail(button, "Porta inválida");
+                return;
+            }
+            connect(title, namedIp.group(1), port, text);
             return;
         }
         String[] parts = text.split(":", 2);
         if (parts.length != 2) {
-            fail(button, "Use código ou Nome:Porta");
+            fail(button, "Use o endereço completo");
             return;
         }
         String name = parts[0].trim();
@@ -180,16 +199,17 @@ public class LanConnectMod {
             return;
         }
 
-        // Nome:porta: primeiro procura na rede da casa (mesma rede); se não
-        // achar, a porta é a do túnel e entra pela internet, de outra
-        // cidade, igual Radmin sem precisar de Radmin.
+        // Nome:porta puro só acha quem está na mesma rede (mesma casa ou
+        // VPN): nome de jogador não resolve endereço na internet. De longe,
+        // quem entra usa o endereço completo Nome:porta-código que quem
+        // hospeda passa, e a conexão vai direto no PC dela.
         String foundIp = searchLan(name, port);
         if (foundIp == null) foundIp = scanSubnet(port);
         if (foundIp != null) {
             connect(title, foundIp, port, text);
             return;
         }
-        connect(title, BoreTunnel.RELAY_HOST, port, text);
+        fail(button, "Não achei na rede; peça o endereço completo");
     }
 
     /** Listens to Minecraft's LAN multicast announcements (224.0.2.60:4445). */
